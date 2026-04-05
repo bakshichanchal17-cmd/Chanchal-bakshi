@@ -1,0 +1,466 @@
+import React, { useState, useRef } from 'react';
+import { Upload, Image as ImageIcon, Sparkles, Loader2, Shirt, Footprints, Watch, X, MapPin, Wind } from 'lucide-react';
+
+const apiKey = ""; // The execution environment provides the key at runtime
+
+// Exponential backoff retry logic for robust API calls
+const fetchWithRetry = async (url, options, retries = 5) => {
+  const delays = [1000, 2000, 4000, 8000, 16000];
+  for (let i = 0; i < retries; i++) {
+    try {
+      const response = await fetch(url, options);
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+      return await response.json();
+    } catch (error) {
+      if (i === retries - 1) throw error;
+      await new Promise(res => setTimeout(res, delays[i]));
+    }
+  }
+};
+
+export default function App() {
+  const [gender, setGender] = useState('For females');
+  const [mood, setMood] = useState('');
+  const [imagePreview, setImagePreview] = useState(null);
+  const [imageData, setImageData] = useState(null); // Stores { mimeType, base64 }
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [results, setResults] = useState(null);
+  const [occasions, setOccasions] = useState(null);
+  const [loadingOccasions, setLoadingOccasions] = useState(false);
+  const [fragrance, setFragrance] = useState(null);
+  const [loadingFragrance, setLoadingFragrance] = useState(false);
+  const fileInputRef = useRef(null);
+
+  const handleImageUpload = (e) => {
+    const file = e.target.files[0];
+    if (file) {
+      // Validate file type
+      if (!file.type.startsWith('image/')) {
+        setError('Please upload a valid image file.');
+        return;
+      }
+      
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const result = reader.result;
+        setImagePreview(result);
+        
+        // Extract base64 data and mime type for Gemini API
+        const commaIndex = result.indexOf(',');
+        const base64 = result.substring(commaIndex + 1);
+        setImageData({
+          mimeType: file.type,
+          data: base64
+        });
+        setError('');
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const clearImage = () => {
+    setImagePreview(null);
+    setImageData(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const generateStyling = async () => {
+    if (!mood.trim()) {
+      setError('Please enter your mood so we can style you accordingly.');
+      return;
+    }
+    if (!imageData) {
+      setError('Please upload an image for inspiration or context.');
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    setResults(null);
+    setOccasions(null);
+    setFragrance(null);
+
+    const prompt = `You are an elite, modern fashion stylist. The user is feeling "${mood}" and is looking for an outfit suitable "${gender}". They have uploaded an image for inspiration, current surroundings, or current wardrobe. Analyze the image, the user's mood, and their gender preference to suggest the perfect stylish outfit. Be highly creative, specific, and fashionable. Ensure colors match the mood.`;
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+    const payload = {
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { text: prompt },
+            { inlineData: { mimeType: imageData.mimeType, data: imageData.data } }
+          ]
+        }
+      ],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: "OBJECT",
+          properties: {
+            outfitSuggestion: { type: "STRING", description: "Detailed paragraph about the overall outfit style and why it fits the mood." },
+            topAttireColor: { type: "STRING", description: "Suggested color and style of the top attire." },
+            bottomAttireColor: { type: "STRING", description: "Suggested color and style of the bottom attire." },
+            shoeColor: { type: "STRING", description: "Suggested color and style of the shoes." },
+            accessories: { type: "STRING", description: "Suggested accessories, or state 'No accessories needed' if applicable." }
+          },
+          required: ["outfitSuggestion", "topAttireColor", "bottomAttireColor", "shoeColor", "accessories"]
+        }
+      }
+    };
+
+    try {
+      const data = await fetchWithRetry(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      const responseText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      
+      if (!responseText) {
+        throw new Error("Invalid response format from AI.");
+      }
+
+      const parsedResults = JSON.parse(responseText);
+      setResults(parsedResults);
+
+    } catch (err) {
+      console.error(err);
+      setError('Failed to generate styling suggestions. Please try again later.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const generateOccasions = async () => {
+    setLoadingOccasions(true);
+    const prompt = `Based on this outfit:
+    Top: ${results.topAttireColor}
+    Bottom: ${results.bottomAttireColor}
+    Shoes: ${results.shoeColor}
+    Accessories: ${results.accessories}
+    Mood: ${mood}
+    Gender: ${gender}
+    
+    Suggest 3 creative and specific occasions, events, or places where wearing this exact outfit would be perfect.`;
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+    const payload = {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              title: { type: "STRING", description: "Name of the occasion" },
+              description: { type: "STRING", description: "Why this outfit works perfectly for it" }
+            },
+            required: ["title", "description"]
+          }
+        }
+      }
+    };
+
+    try {
+      const data = await fetchWithRetry(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const responseText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      setOccasions(JSON.parse(responseText));
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoadingOccasions(false);
+    }
+  };
+
+  const generateFragrance = async () => {
+    setLoadingFragrance(true);
+    const prompt = `Based on this outfit (Top: ${results.topAttireColor}, Bottom: ${results.bottomAttireColor}) and the user's mood ("${mood}"), suggest the perfect fragrance profile (perfume/cologne) to complete their aura.`;
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+    const payload = {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: "OBJECT",
+          properties: {
+            vibe: { type: "STRING", description: "Short catchy name for the fragrance vibe" },
+            notes: { type: "STRING", description: "Key scent notes (e.g., woody, citrus, vanilla)" },
+            description: { type: "STRING", description: "Why this scent matches the outfit and mood" }
+          },
+          required: ["vibe", "notes", "description"]
+        }
+      }
+    };
+
+    try {
+      const data = await fetchWithRetry(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const responseText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      setFragrance(JSON.parse(responseText));
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoadingFragrance(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-950 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-900/40 via-slate-900 to-slate-950 text-slate-200 p-4 sm:p-8 font-sans selection:bg-indigo-500/30">
+      <div className="max-w-4xl mx-auto">
+        
+        {/* Header */}
+        <header className="text-center mb-10 mt-6">
+          <div className="inline-flex items-center justify-center p-3 bg-indigo-500/10 rounded-full mb-4 ring-1 ring-indigo-500/30 shadow-[0_0_20px_rgba(99,102,241,0.2)]">
+            <Sparkles className="w-8 h-8 text-indigo-400" />
+          </div>
+          <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-indigo-300 via-purple-300 to-slate-300 mb-3">
+            Aura Stylist
+          </h1>
+          <p className="text-slate-400 text-lg max-w-xl mx-auto">
+            Your personal AI stylist. Upload an inspiration photo, tell us how you're feeling, and we'll craft the perfect look.
+          </p>
+        </header>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+          
+          {/* Input Form Section */}
+          <div className="bg-slate-900/60 backdrop-blur-xl border border-slate-700/50 rounded-3xl p-6 sm:p-8 shadow-2xl shadow-indigo-900/10">
+            
+            {/* Gender Selection */}
+            <div className="mb-6">
+              <label className="block text-sm font-medium text-indigo-300 mb-3 uppercase tracking-wider">Style Preference</label>
+              <div className="flex bg-slate-800/80 rounded-xl p-1 border border-slate-700/50">
+                {['For males', 'For females'].map((opt) => (
+                  <button
+                    key={opt}
+                    onClick={() => setGender(opt)}
+                    className={`flex-1 py-2.5 px-4 rounded-lg text-sm font-semibold transition-all duration-300 ${
+                      gender === opt 
+                        ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-md shadow-indigo-900/30' 
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
+                    }`}
+                  >
+                    {opt}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Mood Input */}
+            <div className="mb-6">
+              <label className="block text-sm font-medium text-indigo-300 mb-2 uppercase tracking-wider">Current Mood</label>
+              <input 
+                type="text" 
+                value={mood}
+                onChange={(e) => setMood(e.target.value)}
+                placeholder="e.g., confident, relaxed, energetic, moody..."
+                className="w-full bg-slate-950 border border-slate-700/50 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-xl p-4 text-slate-200 placeholder-slate-500 transition-all outline-none"
+              />
+            </div>
+
+            {/* Image Upload */}
+            <div className="mb-8">
+              <label className="block text-sm font-medium text-indigo-300 mb-2 uppercase tracking-wider">Inspiration Image</label>
+              
+              {!imagePreview ? (
+                <div 
+                  className="border-2 border-dashed border-slate-700/50 hover:border-indigo-500/50 bg-slate-950/50 rounded-2xl p-8 text-center transition-all cursor-pointer group"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <div className="w-16 h-16 bg-slate-800 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:scale-110 group-hover:bg-indigo-900/30 transition-all duration-300">
+                    <Upload className="w-8 h-8 text-indigo-400" />
+                  </div>
+                  <p className="text-slate-300 font-medium mb-1">Click to upload an image</p>
+                  <p className="text-slate-500 text-sm">PNG, JPG up to 5MB</p>
+                </div>
+              ) : (
+                <div className="relative rounded-2xl overflow-hidden border border-slate-700/50 group">
+                  <img src={imagePreview} alt="Preview" className="w-full h-64 object-cover" />
+                  <div className="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                    <button 
+                      onClick={clearImage}
+                      className="bg-red-500/80 hover:bg-red-500 text-white p-3 rounded-full backdrop-blur-md transition-colors"
+                      title="Remove Image"
+                    >
+                      <X className="w-6 h-6" />
+                    </button>
+                  </div>
+                </div>
+              )}
+              <input 
+                type="file" 
+                ref={fileInputRef} 
+                onChange={handleImageUpload} 
+                accept="image/*" 
+                className="hidden" 
+              />
+            </div>
+
+            {error && (
+              <div className="mb-6 p-4 bg-red-900/30 border border-red-500/30 text-red-300 rounded-xl text-sm">
+                {error}
+              </div>
+            )}
+
+            <button
+              onClick={generateStyling}
+              disabled={loading}
+              className="w-full py-4 px-6 rounded-xl font-bold text-white bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-600 bg-[length:200%_auto] hover:bg-right transition-all duration-500 shadow-[0_0_20px_rgba(99,102,241,0.3)] hover:shadow-[0_0_30px_rgba(168,85,247,0.5)] disabled:opacity-70 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+            >
+              {loading ? (
+                <>
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                  Consulting Stylist...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-5 h-5" />
+                  Generate My Look
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Results Section */}
+          <div className="h-full">
+            {results ? (
+              <div className="bg-slate-800/40 backdrop-blur-xl border border-indigo-500/30 rounded-3xl p-6 sm:p-8 h-full flex flex-col shadow-[0_0_30px_rgba(99,102,241,0.1)] animate-in fade-in slide-in-from-bottom-4 duration-700">
+                
+                <h3 className="text-2xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-indigo-300 to-purple-300 mb-6 flex items-center gap-3">
+                  <Sparkles className="w-6 h-6 text-indigo-400" />
+                  Your Custom Look
+                </h3>
+                
+                <div className="bg-slate-900/50 rounded-2xl p-5 mb-6 border border-slate-700/50">
+                  <p className="text-slate-300 leading-relaxed italic">
+                    "{results.outfitSuggestion}"
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 flex-grow">
+                  
+                  <div className="bg-slate-900/40 rounded-2xl p-5 border border-indigo-500/10 hover:border-indigo-500/30 transition-colors">
+                    <div className="flex items-center gap-3 mb-2">
+                      <div className="p-2 bg-indigo-500/20 rounded-lg">
+                        <Shirt className="w-5 h-5 text-indigo-400" />
+                      </div>
+                      <h4 className="font-semibold text-slate-200">Top Attire</h4>
+                    </div>
+                    <p className="text-slate-400 text-sm">{results.topAttireColor}</p>
+                  </div>
+
+                  <div className="bg-slate-900/40 rounded-2xl p-5 border border-purple-500/10 hover:border-purple-500/30 transition-colors">
+                    <div className="flex items-center gap-3 mb-2">
+                      <div className="p-2 bg-purple-500/20 rounded-lg">
+                        <Shirt className="w-5 h-5 text-purple-400 rotate-180" /> {/* Reused shirt icon for bottom, rotated as abstract */}
+                      </div>
+                      <h4 className="font-semibold text-slate-200">Bottom Attire</h4>
+                    </div>
+                    <p className="text-slate-400 text-sm">{results.bottomAttireColor}</p>
+                  </div>
+
+                  <div className="bg-slate-900/40 rounded-2xl p-5 border border-indigo-500/10 hover:border-indigo-500/30 transition-colors">
+                    <div className="flex items-center gap-3 mb-2">
+                      <div className="p-2 bg-indigo-500/20 rounded-lg">
+                        <Footprints className="w-5 h-5 text-indigo-400" />
+                      </div>
+                      <h4 className="font-semibold text-slate-200">Shoes</h4>
+                    </div>
+                    <p className="text-slate-400 text-sm">{results.shoeColor}</p>
+                  </div>
+
+                  <div className="bg-slate-900/40 rounded-2xl p-5 border border-purple-500/10 hover:border-purple-500/30 transition-colors">
+                    <div className="flex items-center gap-3 mb-2">
+                      <div className="p-2 bg-purple-500/20 rounded-lg">
+                        <Watch className="w-5 h-5 text-purple-400" />
+                      </div>
+                      <h4 className="font-semibold text-slate-200">Accessories</h4>
+                    </div>
+                    <p className="text-slate-400 text-sm">{results.accessories}</p>
+                  </div>
+
+                </div>
+
+                {/* Aura Add-ons */}
+                <div className="mt-6 border-t border-slate-700/50 pt-6">
+                  <h4 className="text-lg font-semibold text-slate-300 mb-4 flex items-center gap-2">
+                    <Sparkles className="w-5 h-5 text-indigo-400" />
+                    Aura Add-ons
+                  </h4>
+                  
+                  <div className="flex flex-col gap-4">
+                    {/* Occasions Feature */}
+                    {!occasions ? (
+                      <button 
+                        onClick={generateOccasions}
+                        disabled={loadingOccasions}
+                        className="flex items-center justify-center gap-2 w-full py-3 px-4 rounded-xl font-medium text-indigo-200 bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 transition-all disabled:opacity-50"
+                      >
+                        {loadingOccasions ? <Loader2 className="w-4 h-4 animate-spin" /> : <MapPin className="w-4 h-4" />}
+                        ✨ Suggest Where to Wear This
+                      </button>
+                    ) : (
+                      <div className="bg-indigo-950/30 rounded-xl p-4 border border-indigo-500/20 animate-in fade-in slide-in-from-top-2">
+                        <h5 className="font-medium text-indigo-300 mb-3 flex items-center gap-2"><MapPin className="w-4 h-4" /> Perfect Occasions</h5>
+                        <ul className="space-y-3">
+                          {occasions.map((occ, i) => (
+                            <li key={i} className="text-sm">
+                              <strong className="text-slate-200 block">{occ.title}</strong>
+                              <span className="text-slate-400">{occ.description}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {/* Fragrance Feature */}
+                    {!fragrance ? (
+                      <button 
+                        onClick={generateFragrance}
+                        disabled={loadingFragrance}
+                        className="flex items-center justify-center gap-2 w-full py-3 px-4 rounded-xl font-medium text-purple-200 bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/30 transition-all disabled:opacity-50"
+                      >
+                        {loadingFragrance ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wind className="w-4 h-4" />}
+                        ✨ Find My Fragrance Match
+                      </button>
+                    ) : (
+                      <div className="bg-purple-950/30 rounded-xl p-4 border border-purple-500/20 animate-in fade-in slide-in-from-top-2">
+                        <h5 className="font-medium text-purple-300 mb-2 flex items-center gap-2"><Wind className="w-4 h-4" /> Signature Scent: {fragrance.vibe}</h5>
+                        <p className="text-sm text-slate-300 mb-1"><span className="text-purple-400 font-medium">Notes:</span> {fragrance.notes}</p>
+                        <p className="text-sm text-slate-400">{fragrance.description}</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="bg-slate-900/30 border border-slate-800/50 border-dashed rounded-3xl p-8 h-full flex flex-col items-center justify-center text-center">
+                <ImageIcon className="w-16 h-16 text-slate-700 mb-4" />
+                <h3 className="text-xl font-medium text-slate-500 mb-2">Awaiting Inspiration</h3>
+                <p className="text-slate-600 max-w-xs">
+                  Fill out your mood, upload a photo, and hit generate to see your AI-curated outfit here.
+                </p>
+              </div>
+            )}
+          </div>
+          
+        </div>
+      </div>
+    </div>
+  );
+}
